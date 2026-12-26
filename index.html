@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQL Injection Tespit</title>
+<style>
+body{font-family:Segoe UI,sans-serif;max-width:900px;margin:0 auto;padding:16px;background:#f4f6f8;color:#1d2530}
+nav button{margin-right:4px}
+button{padding:9px 16px;border:1px solid #b8c2cc;border-radius:6px;background:#fff;cursor:pointer}
+button.aktif,.ana{background:#1f4e79;color:#fff;border-color:#1f4e79}
+section{background:#fff;border-radius:10px;padding:20px;margin-top:14px}
+section[hidden]{display:none}
+textarea{width:100%;box-sizing:border-box;height:120px;font:15px Consolas,monospace;padding:10px;border:3px solid #b8c2cc;border-radius:8px}
+textarea.tehlike{border-color:#c62828;background:#fdecec;animation:titre .35s}
+@keyframes titre{25%{transform:translateX(-7px)}50%{transform:translateX(7px)}75%{transform:translateX(-4px)}}
+#uyari{min-height:24px;color:#c62828;font-weight:600}
+.kart{padding:16px;border-radius:8px;font-size:22px;font-weight:700;color:#fff}
+.kotu{background:#c62828}.iyi{background:#2e7d32}
+table{width:100%;border-collapse:collapse;margin:12px 0}
+th,td{border-bottom:1px solid #dde3e9;padding:7px;text-align:left}
+td.sorgu{font-family:Consolas,monospace;word-break:break-all}
+mark{background:#ffd54f}
+pre{white-space:pre-wrap;word-break:break-all;background:#f4f6f8;padding:10px}
+.cubuk{height:18px;background:#1f4e79;border-radius:4px;color:#fff;font-size:12px;padding-left:6px;margin:3px 0 10px}
+</style>
+</head>
+<body>
+<h1>SQL Injection Tespit Sistemi</h1>
+<nav>
+<button data-e="girdi">Girdi Analiz</button>
+<button data-e="sonuc">Analiz Sonuç</button>
+<button data-e="performans">Model Performans</button>
+<button data-e="gecmis">Analiz Geçmişi</button>
+</nav>
+
+<section id="girdi">
+<textarea id="metin" maxlength="5000" placeholder="Sorguyu buraya yazın..."></textarea>
+<p id="uyari"></p>
+<button class="ana" id="analiz">Tam Analiz Yap</button>
+</section>
+
+<section id="sonuc" hidden><p>Henüz analiz yapılmadı.</p></section>
+
+<section id="performans" hidden>
+<p id="neden"></p>
+<table id="metrik"></table>
+<h3>F1 skoru (çubuk 0,80'den başlar)</h3>
+<div id="grafik"></div>
+</section>
+
+<section id="gecmis" hidden>
+<input id="ara" placeholder="Sorguda ara">
+<select id="tur"><option value="hepsi">Hepsi</option><option value="sqli">SQLi</option><option value="normal">Normal</option></select>
+<button id="temizle">Geçmişi Temizle</button>
+<table id="liste"></table>
+</section>
+
+<script>
+const $ = id => document.getElementById(id);
+// Kullanıcı metni hep textContent ile yazılır (XSS'e karşı)
+function el(tag, yazi, sinif) {
+  const e = document.createElement(tag);
+  if (yazi !== undefined) e.textContent = yazi;
+  if (sinif) e.className = sinif;
+  return e;
+}
+function satir(hucreler, tag = "td") {
+  const tr = el("tr");
+  hucreler.forEach(h => tr.append(el(tag, h)));
+  return tr;
+}
+async function api(yol, secenek) {
+  const r = await fetch(yol, secenek);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+const gonder = (yol, sorgu) => api(yol, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({sorgu})});
+const yuzde = x => "%" + (x * 100).toFixed(2);
+
+function goster(ad) {
+  document.querySelectorAll("section").forEach(s => s.hidden = s.id !== ad);
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("aktif", b.dataset.e === ad));
+  if (ad === "performans") performans();
+  if (ad === "gecmis") gecmis();
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => goster(b.dataset.e));
+
+// Ekran 1: yazarken hızlı kontrol
+let zaman;
+$("metin").oninput = () => {
+  clearTimeout(zaman);
+  zaman = setTimeout(async () => {
+    const m = $("metin").value;
+    const r = m.trim() ? await gonder("/api/hizli", m) : {tehlikeli: false};
+    if (m !== $("metin").value) return;
+    $("metin").classList.toggle("tehlike", r.tehlikeli);
+    $("uyari").textContent = r.tehlikeli ? "🚨 Tehlikeli kalıp: " + r.unsurlar.map(u => u.ad).join(", ") : "";
+  }, 300);
+};
+
+// Ekran 2: tam analiz
+$("analiz").onclick = async () => {
+  const m = $("metin").value;
+  if (!m.trim()) { $("uyari").textContent = "Önce bir sorgu yazın."; return; }
+  const r = await gonder("/api/analiz", m);
+  const s = $("sonuc");
+  s.replaceChildren(el("div", r.sqli ? "⚠️ SQL Injection TESPİT EDİLDİ" : "✅ Saldırı tespit edilmedi", "kart " + (r.sqli ? "kotu" : "iyi")));
+  const t = el("table");
+  t.append(satir(["Güven", yuzde(r.guven)]), satir(["Tehlike seviyesi", r.seviye]),
+           satir(["Model olasılığı", yuzde(r.model_olasiligi)]), satir(["Kararı veren", r.karar_kaynagi]));
+  const pre = el("pre");
+  let kalan = m;
+  const ilk = r.unsurlar[0];
+  if (ilk) {
+    const i = m.indexOf(ilk.parca);
+    pre.append(m.slice(0, i), el("mark", ilk.parca));
+    kalan = m.slice(i + ilk.parca.length);
+  }
+  pre.append(kalan);
+  s.append(t, el("h3", "Sorgu"), pre, el("h3", "Şüpheli unsurlar"));
+  if (!r.unsurlar.length) s.append(el("p", "Kurallara takılan unsur yok."));
+  else {
+    const u = el("table");
+    u.append(satir(["Unsur", "Parça", "Ağırlık (1-3)"], "th"), ...r.unsurlar.map(x => satir([x.ad, x.parca, x.agirlik])));
+    s.append(u);
+  }
+  goster("sonuc");
+};
+
+// Ekran 3: model karşılaştırması
+async function performans() {
+  const v = await api("/api/metrikler");
+  const sirali = Object.entries(v.dogrulama).sort((a, b) => b[1].f1 - a[1].f1);
+  $("neden").textContent = `En iyi model: ${v.en_iyi}. Doğrulama kümesinde en yüksek F1 skorunu aldığı için seçildi (F1, kaçan saldırı ile yanlış alarmı birlikte ölçer). Test F1: ${yuzde(v.test.f1)}. İlk sıralardaki modeller arasındaki fark çok küçük olabilir.`;
+  $("metrik").replaceChildren(satir(["Model", "Accuracy", "Precision", "Recall", "F1", "Eğitim (sn)"], "th"),
+    ...sirali.map(([ad, m]) => satir([ad + (ad === v.en_iyi ? " ★" : ""), yuzde(m.accuracy), yuzde(m.precision), yuzde(m.recall), yuzde(m.f1), m.egitim_sn.toFixed(1)])));
+  $("grafik").replaceChildren(...sirali.flatMap(([ad, m]) => {
+    const c = el("div", yuzde(m.f1), "cubuk");
+    c.style.width = Math.max((m.f1 - 0.8) / 0.2 * 95, 8) + "%";
+    return [el("div", ad), c];
+  }));
+}
+
+// Ekran 4: geçmiş
+async function gecmis() {
+  const q = new URLSearchParams({ara: $("ara").value, tur: $("tur").value});
+  const liste = await api("/api/gecmis?" + q);
+  $("liste").replaceChildren(satir(["Zaman", "Sorgu", "Sonuç", "Güven", "Seviye"], "th"),
+    ...liste.map(k => {
+      const tr = satir([k.zaman.replace("T", " "), k.sorgu, k.sqli ? "SQLi" : "Normal", yuzde(k.guven), k.seviye]);
+      tr.children[1].className = "sorgu";
+      return tr;
+    }));
+}
+$("ara").oninput = gecmis;
+$("tur").onchange = gecmis;
+$("temizle").onclick = async () => {
+  if (confirm("Tüm geçmiş silinsin mi?")) { await api("/api/gecmis", {method: "DELETE"}); gecmis(); }
+};
+goster("girdi");
+</script>
+</body>
+</html>
